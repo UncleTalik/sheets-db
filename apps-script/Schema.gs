@@ -65,8 +65,10 @@ function tableSchema(table) {
  * Clean, validate, and apply defaults. Returns a new row object safe to write.
  * `existingId` is passed on updates so the uniqueness check can skip the current row.
  * `user` + `isInsert` drive the `_userIdentifier` magic-column auto-stamp.
+ * `uniqueSets` (from readUniqueSets_) replaces the per-row sheet scan in batch
+ * inserts. Accepted values are added to it, so duplicates within a batch fail.
  */
-function validateRow(table, row, { existingId = null, user = null, isInsert = false } = {}) {
+function validateRow(table, row, { existingId = null, user = null, isInsert = false, uniqueSets = null } = {}) {
   const schema = tableSchema(table);
   const clean = {};
 
@@ -102,9 +104,13 @@ function validateRow(table, row, { existingId = null, user = null, isInsert = fa
 
     // Uniqueness
     if (col.unique && v !== undefined && v !== null && v !== "") {
-      if (!isUnique(table, col.column, v, existingId)) {
+      const taken = uniqueSets
+        ? uniqueSets.get(col.column).has(String(v))
+        : !isUnique(table, col.column, v, existingId);
+      if (taken) {
         throw appError("validation", "duplicate value for unique field: " + col.column);
       }
+      if (uniqueSets) uniqueSets.get(col.column).add(String(v));
     }
 
     clean[col.column] = v === undefined ? "" : v;
@@ -231,6 +237,20 @@ function sharedPermFor_(row, normalizedEmail) {
   const shares = parseShares_(row[MAGIC_COL_SHARED_WITH_]);
   const idx = findShareIndex_(shares, normalizedEmail);
   return idx < 0 ? null : shares[idx].perm;
+}
+
+// Map of unique column name -> Set of the values already in the sheet, as strings.
+function readUniqueSets_(sheet, header, schema) {
+  const existingRowCount = sheet.getLastRow() - 1;
+  const uniqueSets = new Map();
+  schema.filter(col => col.unique).forEach(col => {
+    const colIdx = header.indexOf(col.column);
+    const cells = colIdx < 0 || existingRowCount < 1
+      ? []
+      : sheet.getRange(2, colIdx + 1, existingRowCount, 1).getValues().flat();
+    uniqueSets.set(col.column, new Set(cells.map(String)));
+  });
+  return uniqueSets;
 }
 
 function isUnique(table, column, value, existingId) {

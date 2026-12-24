@@ -67,7 +67,7 @@ and `default: auto`. `update` and `delete` rely on `id`.
 
 > **Reserved names.** Sheet names starting with `_` are reserved for
 > SheetsDB system tables (`_meta`, `_allowlist`, and any future ones).
-> The RPC API rejects `select`/`insert`/`update`/`delete` against `_*`
+> The RPC API rejects `select`/`insert`/`insertMany`/`update`/`delete` against `_*`
 > tables with `unauthorized`, and `provision` rejects `_*` keys in
 > `spec.tables` with `validation`. Don't name user tables with a
 > leading underscore.
