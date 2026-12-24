@@ -563,3 +563,244 @@ function runRowSharingTest_() {
     _schemaCache = null;
   }
 }
+
+/**
+ * Editor entry points: names ending in "_" are hidden from the Run menu.
+ */
+function runInsertManyTest() { runInsertManyTest_(); }
+function runTokenCacheTest() { runTokenCacheTest_(); }
+
+/**
+ * End-to-end test of the `insertMany` op, sent through dispatch() so the
+ * request checks are covered too. Uses a temporary sheet (prefix `manyTest`)
+ * and `_meta` rows, both removed in `finally`.
+ */
+function runInsertManyTest_() {
+  _schemaCache = null;
+  const user = { email: "Alice@test", name: "Alice" };
+  const tableName = "manyTest" + Utilities.getUuid().replace(/-/g, "").slice(0, 8);
+
+  let sheet = null;
+  let metaRowsAdded = 0;
+  let passed = 0, failed = 0;
+
+  function check(label, fn) {
+    try {
+      fn();
+      passed++;
+    } catch (e) {
+      failed++;
+      console.error("FAIL [" + label + "] " + (e && e.message));
+    }
+  }
+
+  function assertEqual(actual, expected) {
+    if (actual !== expected) throw new Error("expected " + expected + ", got " + actual);
+  }
+
+  function insertRows(rows, extra) {
+    return dispatch("insertMany", user, Object.assign({ table: tableName, rows: rows }, extra));
+  }
+
+  function checkRefused(label, fn, expectedCode, expectedMessage) {
+    check(label, () => {
+      const lastRowBefore = sheet.getLastRow();
+      let error = null;
+      try { fn(); } catch (e) { error = e; }
+      if (!error) throw new Error("expected throw");
+      assertEqual(error.code, expectedCode);
+      if (expectedMessage) assertEqual(error.message, expectedMessage);
+      assertEqual(sheet.getLastRow(), lastRowBefore);
+    });
+  }
+
+  const metaSheet = ss().getSheetByName("_meta");
+  if (!metaSheet) throw new Error("_meta sheet missing — run bootstrap() first");
+  const metaHeader = metaSheet.getRange(1, 1, 1, metaSheet.getLastColumn())
+    .getValues()[0].map(s => String(s).trim());
+
+  try {
+    sheet = ss().insertSheet(tableName);
+    sheet.appendRow(["id", "createdAt", "email", "amount", "_userIdentifier", "_sharedWith"]);
+
+    const cols = [
+      { table: tableName, column: "id",              type: "string",   required: "TRUE",  unique: "TRUE",  default: "auto" },
+      { table: tableName, column: "createdAt",       type: "datetime", required: "TRUE",  unique: "FALSE", default: "now"  },
+      { table: tableName, column: "email",           type: "string",   required: "TRUE",  unique: "TRUE",  default: ""     },
+      { table: tableName, column: "amount",          type: "number",   required: "FALSE", unique: "FALSE", default: ""     },
+      { table: tableName, column: "_userIdentifier", type: "string",   required: "TRUE",  unique: "FALSE", default: ""     },
+      { table: tableName, column: "_sharedWith",     type: "string",   required: "FALSE", unique: "FALSE", default: ""     }
+    ];
+    cols.forEach(c => {
+      metaSheet.appendRow(metaHeader.map(h => c[h] !== undefined ? c[h] : ""));
+      metaRowsAdded++;
+    });
+    _schemaCache = null;
+
+    check("writes every row, in order, with defaults applied", () => {
+      const created = insertRows([{ email: "a@x", amount: "1" }, { email: "b@x", amount: 2 }]);
+      assertEqual(created.map(r => r.email).join(), "a@x,b@x");
+      assertEqual(created[0].amount, 1);
+      const stored = select(tableName, {}, user);
+      assertEqual(stored.map(r => r.id).join(), created.map(r => r.id).join());
+      if (!created[0].id || created[0].id === created[1].id) throw new Error("ids not generated");
+    });
+
+    check("stamps the owner on every row and ignores client-supplied server columns", () => {
+      const spoof = { _userIdentifier: "evil@x", _sharedWith: '[{"email":"evil@x","perm":"WRITE"}]' };
+      insertRows([
+        Object.assign({ email: "c@x" }, spoof),
+        Object.assign({ email: "d@x" }, spoof)
+      ]);
+      const stored = select(tableName, { email: { in: ["c@x", "d@x"] } }, user);
+      assertEqual(stored.map(r => r._userIdentifier).join(), "alice@test,alice@test");
+      assertEqual(stored.map(r => r._sharedWith).join(), ",");
+    });
+
+    checkRefused("one invalid row writes nothing",
+      () => insertRows([{ email: "e@x" }, { email: "f@x" }, { amount: 3 }]),
+      "validation", "rows[2]: missing required field: email");
+    checkRefused("a type error names the row and column, not the value",
+      () => insertRows([{ email: "e@x" }, { email: "f@x", amount: "secret-value" }]),
+      "validation", "rows[1]: amount must be a number");
+    checkRefused("duplicate of an existing row",
+      () => insertRows([{ email: "e@x" }, { email: "a@x" }]),
+      "validation", "rows[1]: duplicate value for unique field: email");
+    checkRefused("duplicate within the batch",
+      () => insertRows([{ email: "e@x" }, { email: "f@x" }, { email: "e@x" }]),
+      "validation", "rows[2]: duplicate value for unique field: email");
+
+    checkRefused("empty list", () => insertRows([]), "bad_request");
+    checkRefused("rows is not an array", () => insertRows({ email: "e@x" }), "bad_request");
+    checkRefused("rows is missing", () => insertRows(undefined), "bad_request");
+    checkRefused("a row is not an object",
+      () => insertRows([{ email: "e@x" }, null]), "bad_request", "rows[1] must be an object");
+    checkRefused("shareWith is refused",
+      () => insertRows([{ email: "e@x" }], { shareWith: [{ email: "bob@test", perm: "READ" }] }),
+      "bad_request");
+    checkRefused("2,001 rows",
+      () => insertRows(Array.from({ length: 2001 }, (_, i) => ({ email: "over" + i + "@x" }))),
+      "bad_request");
+    check("2,000 rows is within the limit", () => {
+      requireRows(Array.from({ length: 2000 }, () => ({})));
+    });
+    checkRefused("system table",
+      () => dispatch("insertMany", user, { table: "_allowlist", rows: [{ email: "e@x" }] }),
+      "unauthorized");
+
+    check("1,000 rows, growing the sheet past its default 1,000 rows", () => {
+      const lastRowBefore = sheet.getLastRow();
+      const startMs = Date.now();
+      const created = insertRows(Array.from({ length: 1000 }, (_, i) => ({ email: "bulk" + i + "@x" })));
+      console.log("1,000 rows took " + (Date.now() - startMs) + " ms");
+      assertEqual(created.length, 1000);
+      assertEqual(sheet.getLastRow(), lastRowBefore + 1000);
+      assertEqual(select(tableName, { email: "bulk999@x" }, user)[0].id, created[999].id);
+    });
+
+    check("single-row insert still works alongside", () => {
+      assertEqual(insert(tableName, { email: "single@x" }, user)._userIdentifier, "alice@test");
+    });
+    checkRefused("single-row insert still rejects duplicates, without a row index",
+      () => insert(tableName, { email: "bulk5@x" }, user),
+      "validation", "duplicate value for unique field: email");
+
+    console.log("insertMany test: " + passed + " passed, " + failed + " failed");
+    if (failed > 0) throw new Error("insertMany test failures: " + failed);
+  } finally {
+    if (sheet) {
+      try { ss().deleteSheet(sheet); } catch (e) { console.warn("cleanup sheet:", e && e.message); }
+    }
+    if (metaRowsAdded > 0) {
+      try {
+        metaSheet.deleteRows(metaSheet.getLastRow() - metaRowsAdded + 1, metaRowsAdded);
+      } catch (e) { console.warn("cleanup _meta rows:", e && e.message); }
+    }
+    _schemaCache = null;
+  }
+}
+
+/**
+ * Checks that a token-cache hit still runs every auth check. Seeds the cache
+ * with made-up claims for fake tokens, so no real token is needed. Requires
+ * OAUTH_CLIENT_ID to be set and at least one `_allowlist` email.
+ *
+ * To see the cache save a tokeninfo call, after deploying:
+ *
+ *   1. Put a valid idToken for an allowlisted user in $TOKEN and the /exec
+ *      URL in $URL, then run this twice within a minute:
+ *        curl -sL "$URL" -H 'Content-Type: text/plain' \
+ *          -d "{\"idToken\":\"$TOKEN\",\"op\":\"schema\"}"
+ *   2. In the editor, open Executions and expand the two doPost runs. Only
+ *      the first one should log "token cache miss: calling tokeninfo".
+ *   3. Delete that user's `_allowlist` row and run the curl again. It should
+ *      return "unauthorized" straight away. Put the row back.
+ */
+function runTokenCacheTest_() {
+  const cache = CacheService.getScriptCache();
+  const clientId = PropertiesService.getScriptProperties().getProperty("OAUTH_CLIENT_ID");
+  const allowedEmail = ss().getSheetByName("_allowlist").getRange(2, 1).getValue();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const validClaims = {
+    aud: clientId,
+    iss: "https://accounts.google.com",
+    exp: String(nowSec + 3000),
+    email: allowedEmail,
+    email_verified: "true",
+    name: "Cached"
+  };
+
+  let passed = 0, failed = 0;
+
+  function checkCached(label, claimOverrides, expectedMessage) {
+    const fakeToken = "fake-token-" + Utilities.getUuid();
+    const key = tokenCacheKey_(fakeToken);
+    cache.put(key, JSON.stringify(Object.assign({}, validClaims, claimOverrides)), 60);
+    let outcome;
+    try {
+      outcome = "accepted " + verifyAuth(fakeToken).email;
+    } catch (e) {
+      outcome = e.code + ": " + e.message;
+    } finally {
+      cache.remove(key);
+    }
+    if (outcome === expectedMessage) passed++;
+    else {
+      failed++;
+      console.error("FAIL [" + label + "] expected " + expectedMessage + ", got " + outcome);
+    }
+  }
+
+  function checkTtl(label, exp, expectedTtlSec) {
+    const actual = tokenCacheTtlSec_({ exp: exp }, nowSec);
+    if (Object.is(actual, expectedTtlSec)) passed++;
+    else {
+      failed++;
+      console.error("FAIL [" + label + "] expected " + expectedTtlSec + ", got " + actual);
+    }
+  }
+
+  checkCached("valid claims", {}, "accepted " + allowedEmail);
+  checkCached("audience", { aud: "someone-else" }, "unauthorized: audience mismatch");
+  checkCached("issuer", { iss: "https://evil.invalid" }, "unauthorized: bad issuer");
+  checkCached("expiry", { exp: String(nowSec - 10) }, "unauthorized: token expired");
+  checkCached("email verified", { email_verified: "false" }, "unauthorized: email not verified");
+  checkCached("allowlist", { email: "removed@test.invalid" },
+    "unauthorized: not in allowlist: removed@test.invalid");
+
+  checkTtl("a fresh token stops being cached 60 s before it expires", String(nowSec + 3000), 2940);
+  checkTtl("the TTL is capped at an hour", String(nowSec + 9000), 3540);
+  checkTtl("the shortest TTL worth caching", String(nowSec + 120), 60);
+  checkTtl("a token about to expire is not cached", String(nowSec + 119), 0);
+  checkTtl("a token without exp is not cached", undefined, 0);
+
+  const sha256OfAbc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  if (tokenCacheKey_("abc") === "tok:" + sha256OfAbc) passed++;
+  else {
+    failed++;
+    console.error("FAIL [the cache key is a hash of the token]");
+  }
+
+  console.log("token cache test: " + passed + " passed, " + failed + " failed");
+  if (failed > 0) throw new Error("token cache test failures: " + failed);
+}

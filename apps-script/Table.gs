@@ -227,13 +227,15 @@ function select(table, where, user) {
   return out;
 }
 
+function stripServerManagedColumns_(row) {
+  delete row[MAGIC_COL_USER_ID_];
+  delete row[MAGIC_COL_SHARED_WITH_];
+}
+
 function insert(table, row, user, opts) {
   const sheet = getSheet(table);
   const header = getHeader(sheet);
-  if (isRowScoped_(header) && row) {
-    delete row[MAGIC_COL_USER_ID_];
-    delete row[MAGIC_COL_SHARED_WITH_];
-  }
+  if (isRowScoped_(header) && row) stripServerManagedColumns_(row);
   const clean = validateRow(table, row, { user: user, isInsert: true });
 
   // Inline shareWith on insert: caller becomes the owner, so this is just
@@ -250,6 +252,38 @@ function insert(table, row, user, opts) {
 
   sheet.appendRow(header.map(col => toCell(clean[col])));
   return clean;
+}
+
+// All or nothing: every row is validated before the single write.
+function insertMany(table, rows, user) {
+  const sheet = getSheet(table);
+  const header = getHeader(sheet);
+  if (isRowScoped_(header)) {
+    callerEmail_(user);
+    rows.forEach(stripServerManagedColumns_);
+  }
+  const uniqueSets = readUniqueSets_(sheet, header, tableSchema(table));
+  const cleanRows = rows.map((row, i) => {
+    try {
+      return validateRow(table, row, { user: user, isInsert: true, uniqueSets: uniqueSets });
+    } catch (err) {
+      if (err.code !== "validation") throw err;
+      throw appError("validation", "rows[" + i + "]: " + err.message);
+    }
+  });
+  appendRows_(sheet, header, cleanRows);
+  return cleanRows;
+}
+
+function appendRows_(sheet, header, objs) {
+  const lastRow = sheet.getLastRow();
+  const missingRowCount = lastRow + objs.length - sheet.getMaxRows();
+  if (missingRowCount > 0) sheet.insertRowsAfter(sheet.getMaxRows(), missingRowCount);
+  sheet.getRange(lastRow + 1, 1, objs.length, header.length)
+    .setValues(objs.map(obj => header.map(col => toCell(obj[col]))));
+  // Writes are buffered: without a flush before the lock is released, the next
+  // request could read the old last row and overwrite these rows.
+  SpreadsheetApp.flush();
 }
 
 function update(table, id, patch, user, opts) {
@@ -277,8 +311,7 @@ function update(table, id, patch, user, opts) {
     }
     // Server-managed columns are untouchable via the patch — owner uses opts,
     // collaborators have no business writing them. Strip in both cases.
-    delete patch[MAGIC_COL_USER_ID_];
-    delete patch[MAGIC_COL_SHARED_WITH_];
+    stripServerManagedColumns_(patch);
   }
 
   const merged = Object.assign({}, current, patch, { id });

@@ -1,6 +1,6 @@
 /**
  * Single POST endpoint. All requests come in as JSON:
- *   { idToken, op, table?, where?, row?, id? }
+ *   { idToken, op, table?, where?, row?, rows?, id? }
  * Responses are always JSON with shape:
  *   { ok: true, data: ... }  |  { ok: false, error: string, details?: string }
  */
@@ -23,7 +23,7 @@ function doPost(e) {
 
 function doGet() {
   // Health check — useful when you paste the /exec URL into a browser.
-  return json({ ok: true, data: { service: "sheetsdb", version: "1.4.0" } });
+  return json({ ok: true, data: { service: "sheetsdb", version: "1.5.0" } });
 }
 
 function dispatch(op, user, req) {
@@ -43,6 +43,15 @@ function dispatch(op, user, req) {
       return withLock(() => insert(req.table, req.row, user, {
         shareWith: req.shareWith
       }));
+
+    case "insertMany":
+      requireString(req.table, "table");
+      rejectSystemTable(req.table);
+      requireRows(req.rows);
+      if (req.shareWith !== undefined) {
+        throw appError("bad_request", "insertMany does not support shareWith");
+      }
+      return withLock(() => insertMany(req.table, req.rows, user));
 
     case "update":
       requireString(req.table, "table");
@@ -108,6 +117,18 @@ function requireString(v, name) {
 }
 function requireObject(v, name) {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw appError("bad_request", name + " must be an object");
+}
+
+const INSERT_MANY_MAX_ROWS_ = 2000;
+
+function requireRows(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw appError("bad_request", "rows must be a non-empty array");
+  }
+  if (rows.length > INSERT_MANY_MAX_ROWS_) {
+    throw appError("bad_request", "rows must have at most " + INSERT_MANY_MAX_ROWS_ + " entries");
+  }
+  rows.forEach((row, i) => requireObject(row, "rows[" + i + "]"));
 }
 
 // System sheets (names starting with "_") are infrastructure — `_meta`,
