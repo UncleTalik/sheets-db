@@ -567,6 +567,7 @@ function runRowSharingTest_() {
  */
 function runInsertManyTest() { runInsertManyTest_(); }
 function runTokenCacheTest() { runTokenCacheTest_(); }
+function runTextStorageTest() { runTextStorageTest_(); }
 
 /**
  * End-to-end test of the `insertMany` op, sent through dispatch() so the
@@ -708,6 +709,180 @@ function runInsertManyTest_() {
 
     console.log("insertMany test: " + passed + " passed, " + failed + " failed");
     if (failed > 0) throw new Error("insertMany test failures: " + failed);
+  } finally {
+    if (sheet) {
+      try { ss().deleteSheet(sheet); } catch (e) { console.warn("cleanup sheet:", e && e.message); }
+    }
+    try { deleteMetaRows_(metaSheet, tableName); } catch (e) { console.warn("cleanup _meta rows:", e && e.message); }
+    _schemaCache = null;
+  }
+}
+
+/**
+ * End-to-end test that client strings are stored as text, never as formulas.
+ * Uses a temporary sheet (prefix `textTest`) and `_meta` rows, both removed in
+ * `finally`. Only a run in a real Sheet proves anything here: the result
+ * depends on how Sheets parses a leading apostrophe.
+ *
+ * Every string goes into two columns, `title` and `plainText`, because a cell
+ * formatted as Plain text may keep an apostrophe that other cells drop.
+ *
+ * The "unescaped" lines at the end are information, not checks. They show what
+ * Sheets does with each string when nothing escapes it.
+ */
+function runTextStorageTest_() {
+  _schemaCache = null;
+  const user = { email: "alice@test", name: "Alice" };
+  const tableName = "textTest" + Utilities.getUuid().replace(/-/g, "").slice(0, 8);
+  const riskyStrings = [
+    "=1+1", "=_meta!A1", "=", "+1+1", "+31612345678", "-1+1", "-5", "- a dash", "@SUM(1)", "@handle",
+    " =1+1", "\t=1+1", "\n=1+1", "\u00a0=1+1", "\u200b=1+1", "'quoted'", "''twice", "'=1+1", " 'spaced"
+  ];
+
+  let sheet = null;
+  let passed = 0, failed = 0;
+
+  function check(label, fn) {
+    try {
+      fn();
+      passed++;
+    } catch (e) {
+      failed++;
+      console.error("FAIL [" + label + "] " + (e && e.message));
+    }
+  }
+
+  // Compares as JSON so that the number -5 and the string "-5" differ.
+  function assertSame(actual, expected) {
+    const actualJson = JSON.stringify(actual), expectedJson = JSON.stringify(expected);
+    if (actualJson !== expectedJson) throw new Error("expected " + expectedJson + ", got " + actualJson);
+  }
+
+  function send(op, req) {
+    return dispatch(op, user, Object.assign({ table: tableName }, req));
+  }
+
+  function selectById(id) {
+    return send("select", { where: { id: id } })[0];
+  }
+
+  function checkNoFormulas(label) {
+    check(label + ": no cell holds a formula", () => {
+      assertSame(sheet.getDataRange().getFormulas().flat().filter(String), []);
+    });
+  }
+
+  function inBothColumns(text) {
+    return { title: text, plainText: text };
+  }
+
+  function checkStrings(label, ids) {
+    const rowById = new Map(send("select", {}).map(row => [row.id, row]));
+    ["title", "plainText"].forEach(column => {
+      riskyStrings.forEach((text, i) => {
+        check(label + ": " + JSON.stringify(text) + " comes back unchanged in " + column,
+          () => assertSame(rowById.get(ids[i])[column], text));
+      });
+    });
+    checkNoFormulas(label);
+  }
+
+  function checkDuplicate(label, fn) {
+    check(label, () => {
+      let error = null;
+      try { fn(); } catch (e) { error = e; }
+      if (!error) throw new Error("expected throw");
+      assertSame(error.code, "validation");
+      if (error.message.indexOf("duplicate value for unique field: code") < 0) throw error;
+    });
+  }
+
+  const metaSheet = ss().getSheetByName("_meta");
+  if (!metaSheet) throw new Error("_meta sheet missing — run bootstrap() first");
+  const metaHeader = metaSheet.getRange(1, 1, 1, metaSheet.getLastColumn())
+    .getValues()[0].map(s => String(s).trim());
+
+  try {
+    const cols = [
+      { column: "id",              type: "string",   required: "TRUE",  unique: "TRUE",  default: "auto" },
+      { column: "title",           type: "string",   required: "FALSE", unique: "FALSE", default: ""     },
+      { column: "plainText",       type: "string",   required: "FALSE", unique: "FALSE", default: ""     },
+      { column: "code",            type: "string",   required: "FALSE", unique: "TRUE",  default: ""     },
+      { column: "amount",          type: "number",   required: "FALSE", unique: "FALSE", default: ""     },
+      { column: "active",          type: "boolean",  required: "FALSE", unique: "FALSE", default: ""     },
+      { column: "happenedAt",      type: "datetime", required: "FALSE", unique: "FALSE", default: ""     },
+      { column: "_userIdentifier", type: "string",   required: "TRUE",  unique: "FALSE", default: ""     },
+      { column: "_sharedWith",     type: "string",   required: "FALSE", unique: "FALSE", default: ""     }
+    ];
+    sheet = ss().insertSheet(tableName);
+    sheet.appendRow(cols.map(c => c.column));
+    const columnNumber = name => cols.findIndex(c => c.column === name) + 1;
+    sheet.getRange(1, columnNumber("plainText"), sheet.getMaxRows(), 1).setNumberFormat("@");
+    cols.forEach(c => {
+      const metaRow = Object.assign({ table: tableName }, c);
+      metaSheet.appendRow(metaHeader.map(h => metaRow[h] !== undefined ? metaRow[h] : ""));
+    });
+    _schemaCache = null;
+
+    const insertedIds = riskyStrings.map(text => send("insert", { row: inBothColumns(text) }).id);
+    checkStrings("insert", insertedIds);
+
+    const batchIds = send("insertMany", { rows: riskyStrings.map(inBothColumns) }).map(r => r.id);
+    checkStrings("insertMany", batchIds);
+
+    const updatedIds = send("insertMany", { rows: riskyStrings.map(() => inBothColumns("before")) }).map(r => r.id);
+    updatedIds.forEach((id, i) => send("update", { id: id, row: inBothColumns(riskyStrings[i]) }));
+    checkStrings("update", updatedIds);
+
+    insertedIds.forEach(id => send("update", { id: id, row: { amount: 7 } }));
+    checkStrings("update of another field", insertedIds);
+
+    batchIds.forEach(id => send("share", { id: id, email: "bob@test", perm: "READ" }));
+    checkStrings("share", batchIds);
+    batchIds.forEach(id => send("unshare", { id: id, email: "bob@test" }));
+    checkStrings("unshare", batchIds);
+
+    check("a row whose id looks like a formula can be updated", () => {
+      send("insert", { row: { id: "=9+9", title: "before" } });
+      send("update", { id: "=9+9", row: { title: "after" } });
+      assertSame(selectById("=9+9").title, "after");
+    });
+
+    const codeRow = send("insert", { row: { code: "=1+1" } });
+    checkDuplicate("insert catches a duplicate of an existing row",
+      () => send("insert", { row: { code: "=1+1" } }));
+    checkDuplicate("insertMany catches a duplicate of an existing row",
+      () => send("insertMany", { rows: [{ code: "=1+1" }] }));
+    checkDuplicate("insertMany catches a duplicate within the batch",
+      () => send("insertMany", { rows: [{ code: "=2+2" }, { code: "=2+2" }] }));
+    check("a row does not clash with its own unique value on update", () => {
+      send("update", { id: codeRow.id, row: { amount: 1 } });
+      assertSame(selectById(codeRow.id).code, "=1+1");
+    });
+
+    check("other values are stored as before", () => {
+      const row = {
+        title: "a = b + c @ d's", amount: -12.5, active: true, happenedAt: "2026-01-02T03:04:05.000Z"
+      };
+      const stored = selectById(send("insert", { row: row }).id);
+      Object.keys(row).forEach(column => assertSame(stored[column], row[column]));
+      assertSame(stored.code, "");
+    });
+    checkNoFormulas("all writes");
+
+    const probeRow = sheet.getLastRow() + 1;
+    ["title", "plainText"].forEach(column => {
+      const probe = sheet.getRange(probeRow, columnNumber(column));
+      riskyStrings.forEach(text => {
+        probe.setValue(text);
+        const formula = probe.getFormula();
+        console.log("unescaped in " + column + ": " + JSON.stringify(text) + " -> " +
+          (formula ? "FORMULA " + JSON.stringify(formula) : "value " + JSON.stringify(probe.getValue())));
+      });
+    });
+
+    console.log("text storage test: " + passed + " passed, " + failed + " failed");
+    if (failed > 0) throw new Error("text storage test failures: " + failed);
   } finally {
     if (sheet) {
       try { ss().deleteSheet(sheet); } catch (e) { console.warn("cleanup sheet:", e && e.message); }

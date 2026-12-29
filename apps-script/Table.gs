@@ -414,9 +414,15 @@ function unshare(table, id, email, user) {
   });
 }
 
+// Strings Sheets may turn into a formula or a number. A leading apostrophe is
+// included because Sheets drops it: "'=x" would be read back as "=x" and become
+// a live formula the next time the row is written.
+const NEEDS_TEXT_MARKER_ = /^\s*[=+\-@']/;
+
 function toCell(v) {
   // Sheets prefers primitives; undefined/null become empty strings.
   if (v === undefined || v === null) return "";
-  if (typeof v === "boolean") return v;
+  // Sheets reads a leading apostrophe as "this is text" and doesn't store it.
+  if (typeof v === "string" && NEEDS_TEXT_MARKER_.test(v)) return "'" + v;
   return v;
 }
