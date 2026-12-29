@@ -136,6 +136,17 @@ describe("createServerClient", () => {
     expect(timeoutSpy).toHaveBeenCalledWith(expected);
   });
 
+  it.each([0, -1, 1.5, NaN, Infinity, 2 ** 31])(
+    "rejects timeoutMs %s as misconfigured when the client is created",
+    (timeoutMs) => {
+      expect(() =>
+        createServerClient({ webAppUrl: WEB_APP_URL, getIdToken, timeoutMs }),
+      ).toThrowError(
+        expect.objectContaining({ name: "SheetsDBError", code: "misconfigured" }),
+      );
+    },
+  );
+
   it("throws timeout when the backend never responds", async () => {
     const hangingFetch = vi.fn(
       (_url: string, init: RequestInit) =>

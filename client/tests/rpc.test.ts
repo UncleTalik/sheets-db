@@ -119,6 +119,37 @@ describe("rpc", () => {
     });
   });
 
+  describe("payload snapshot", () => {
+    it.each([
+      { label: "sync", getIdToken: () => TOKEN },
+      { label: "async", getIdToken: async () => TOKEN },
+    ])("sends the rows as they were at call time with a $label token", async ({ getIdToken }) => {
+      const fetchMock = mockFetchJson({ ok: true, data: [] });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      const rpc = createRpc(WEB_APP_URL, getIdToken);
+      const rows = [{ amount: 1 }, { amount: 2 }];
+
+      const pending = rpc.call({ op: "insertMany", table: "expenses", rows });
+      rows[0]!.amount = 99;
+      rows.length = 1;
+      await pending;
+
+      const [, init] = fetchMock.mock.calls[0]!;
+      expect(JSON.parse(init!.body as string).rows).toEqual([{ amount: 1 }, { amount: 2 }]);
+    });
+
+    it("throws internal without calling fetch when the payload is not serializable", async () => {
+      const fetchMock = vi.fn();
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      const rpc = createRpc(WEB_APP_URL, () => TOKEN);
+
+      await expect(
+        rpc.call({ op: "insert", table: "x", row: { amount: BigInt(1) } }),
+      ).rejects.toMatchObject({ name: "SheetsDBError", code: "internal" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe("injected fetch", () => {
     it("is used instead of the global fetch", async () => {
       const globalFetch = vi.fn();
