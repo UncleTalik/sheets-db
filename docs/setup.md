@@ -9,14 +9,14 @@ This document covers the same steps with more context, plus troubleshooting.
 |---|---|---|
 | `Main.gs` | `doPost` entry + RPC dispatch + `withLock` helper | Web app |
 | `Auth.gs` | Verifies the Google ID token and checks `_allowlist` | `dispatch` |
-| `Schema.gs` | Reads `_meta`, validates + coerces row values | `insert`, `update` |
+| `Schema.gs` | Reads `_meta`, validates + coerces row values | `insert`, `insertMany`, `update` |
 | `Table.gs` | CRUD helpers against data sheets | `dispatch` |
 | `Provision.gs` | Creates tables and populates `_meta`/`_allowlist` from a declarative spec | `dispatch` (op: `provision`) |
 | `Bootstrap.gs` | One-time `bootstrap()` runner — creates `_meta` and `_allowlist` sheets | You (from the editor) |
 | `Test.gs` | `runSmokeTest` — CRUD sanity check that bypasses auth | You (from the editor) |
 
 Reads (`select`, `schema`) skip the script lock; mutations
-(`insert`/`update`/`delete`/`provision`) acquire it with a 10 s timeout.
+(`insert`/`insertMany`/`update`/`delete`/`provision`) acquire it with a 10 s timeout.
 
 ## OAuth scopes (what Google asks you to authorize)
 
@@ -25,7 +25,7 @@ The manifest requests two scopes — both deliberately minimal:
 | Scope | Google's consent-screen label | Why we need it |
 |---|---|---|
 | `spreadsheets.currentonly` | *"See, edit, create, and delete this spreadsheet only"* | CRUD on the single container spreadsheet — **not** your other sheets. |
-| `script.external_request` | *"Connect to an external service"* | One outbound HTTPS call to `oauth2.googleapis.com/tokeninfo` to verify Google ID tokens. No user data leaves the script. |
+| `script.external_request` | *"Connect to an external service"* | One outbound HTTPS call to `oauth2.googleapis.com/tokeninfo` to verify a Google ID token, cached for up to an hour per token. No user data leaves the script. |
 
 `spreadsheets.currentonly` only works because this is a **container-bound**
 script (you opened the editor via Extensions → Apps Script on the sheet).
@@ -155,6 +155,34 @@ Old clients (`0.3.x` and earlier) still work — they only emit primitive
 npm package to `0.4.0+` unlocks the new operator vocabulary; see
 ["Migration: upgrading from 0.3.x"](../client/README.md#migration-upgrading-from-03x)
 in the client README.
+
+### Upgrading the backend (1.4.0 → 1.5.0)
+
+Version 1.5.0 adds two things:
+
+- **`insertMany`** — `{ idToken, op: "insertMany", table, rows }` inserts 1 to
+  2,000 rows in one write and returns them. If any row is invalid, nothing is
+  written, and the error names the row and column
+  (`rows[3]: missing required field: x`). `shareWith` is not supported.
+- **A token cache** — the `tokeninfo` response is cached for up to an hour,
+  keyed by a SHA-256 hash of the token, so repeat requests skip that call.
+  Every check, including `_allowlist`, still runs on each request, so removing
+  someone from `_allowlist` takes effect at once.
+
+To roll out:
+
+1. In the Apps Script editor, replace the contents of `Main.gs`, `Table.gs`,
+   `Schema.gs`, `Auth.gs` and `Test.gs` with the latest from
+   [`apps-script/`](../apps-script). No manifest, scope or `_meta` change.
+2. Run `runInsertManyTest` and `runTokenCacheTest` from the editor. Both
+   should log `0 failed`.
+3. **Deploy → Manage deployments → ✎ → Version: New version → Deploy.**
+   Editing keeps the `/exec` URL stable.
+4. Hit `GET /exec` in a browser — the health-check JSON should now
+   report `"version": "1.5.0"`.
+
+Existing clients keep working. To roll back, go to **Deploy → Manage
+deployments → ✎**, select the previous version and deploy.
 
 ### "Who has access" — the Anyone vs. Anyone-with-Google trap
 
