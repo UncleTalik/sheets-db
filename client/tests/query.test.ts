@@ -96,6 +96,21 @@ describe("TableQuery", () => {
     expect(result).toEqual(inserted);
   });
 
+  it("insertMany sends op=insertMany with rows and returns the inserted rows", async () => {
+    const { rpc, call } = mockRpc();
+    const rows = [
+      { amount: 12.5, category: "groceries" },
+      { amount: 40, category: "gas" },
+    ];
+    const inserted = rows.map((row, i) => ({ id: `exp_${i}`, ...row }));
+    call.mockResolvedValueOnce(inserted);
+
+    const result = await createTableQuery<Expense>(rpc, "expenses").insertMany(rows);
+
+    expect(call).toHaveBeenCalledWith({ op: "insertMany", table: "expenses", rows });
+    expect(result).toEqual(inserted);
+  });
+
   it("update sends op=update with id + patch", async () => {
     const { rpc, call } = mockRpc();
     const updated = { id: "exp_1", amount: 20, category: "groceries" };
@@ -218,6 +233,20 @@ describe("TableQuery", () => {
         row: { title: "x" },
         shareWith: [{ email: "b@x.io", perm: "READ" }],
       });
+    });
+
+    it("insertMany never sends shareWith, even if a caller bypasses the types", async () => {
+      const { rpc, call } = mockRpc();
+      call.mockResolvedValueOnce([{ id: "n_1", title: "x" }]);
+      const insertManyUntyped = createTableQuery(rpc, "notes").insertMany as (
+        ...args: unknown[]
+      ) => Promise<unknown>;
+
+      await insertManyUntyped([{ title: "x" }], {
+        shareWith: [{ email: "b@x.io", perm: "READ" }],
+      });
+
+      expect(call.mock.calls[0]![0]).not.toHaveProperty("shareWith");
     });
 
     it("update with both shareWith and unshareWith forwards both", async () => {

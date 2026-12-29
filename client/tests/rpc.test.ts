@@ -91,6 +91,116 @@ describe("rpc", () => {
     });
   });
 
+  describe("async token", () => {
+    it("awaits the token before sending the request", async () => {
+      const fetchMock = mockFetchJson({ ok: true, data: [] });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      const rpc = createRpc(WEB_APP_URL, async () => TOKEN);
+
+      await rpc.call({ op: "select", table: "expenses" });
+
+      const [, init] = fetchMock.mock.calls[0]!;
+      expect(JSON.parse(init!.body as string).idToken).toBe(TOKEN);
+    });
+
+    it.each([
+      { label: "null", token: null },
+      { label: "empty", token: "" },
+    ])("throws unauthorized without calling fetch on an async $label token", async ({ token }) => {
+      const fetchMock = vi.fn();
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      const rpc = createRpc(WEB_APP_URL, async () => token);
+
+      await expect(rpc.call({ op: "select", table: "x" })).rejects.toMatchObject({
+        name: "SheetsDBError",
+        code: "unauthorized",
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("injected fetch", () => {
+    it("is used instead of the global fetch", async () => {
+      const globalFetch = vi.fn();
+      globalThis.fetch = globalFetch as unknown as typeof fetch;
+      const injectedFetch = mockFetchJson({ ok: true, data: [{ id: "x" }] });
+      const rpc = createRpc(WEB_APP_URL, () => TOKEN, {
+        fetch: injectedFetch as unknown as typeof fetch,
+      });
+
+      expect(await rpc.call({ op: "select", table: "expenses" })).toEqual([{ id: "x" }]);
+      expect(injectedFetch).toHaveBeenCalledTimes(1);
+      expect(globalFetch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("timeout", () => {
+    const TIMEOUT_MS = 10;
+
+    function rejectWhenAborted(signal: AbortSignal): Promise<never> {
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      });
+    }
+
+    it("throws timeout when the backend does not respond in time", async () => {
+      const hangingFetch = vi.fn((_url: string, init: RequestInit) =>
+        rejectWhenAborted(init.signal!),
+      );
+      const rpc = createRpc(WEB_APP_URL, () => TOKEN, {
+        timeoutMs: TIMEOUT_MS,
+        fetch: hangingFetch as unknown as typeof fetch,
+      });
+
+      await expect(rpc.call({ op: "select", table: "x" })).rejects.toMatchObject({
+        name: "SheetsDBError",
+        code: "timeout",
+      });
+    });
+
+    it("throws timeout when the response body stalls", async () => {
+      const stallingFetch = vi.fn(async (_url: string, init: RequestInit) => ({
+        ok: true,
+        status: 200,
+        json: () => rejectWhenAborted(init.signal!),
+      }));
+      const rpc = createRpc(WEB_APP_URL, () => TOKEN, {
+        timeoutMs: TIMEOUT_MS,
+        fetch: stallingFetch as unknown as typeof fetch,
+      });
+
+      await expect(rpc.call({ op: "select", table: "x" })).rejects.toMatchObject({
+        name: "SheetsDBError",
+        code: "timeout",
+      });
+    });
+
+    it("still reports a network error as internal when a timeout is set", async () => {
+      const failingFetch = vi.fn(async () => {
+        throw new Error("network down");
+      });
+      const rpc = createRpc(WEB_APP_URL, () => TOKEN, {
+        timeoutMs: 60_000,
+        fetch: failingFetch as unknown as typeof fetch,
+      });
+
+      await expect(rpc.call({ op: "select", table: "x" })).rejects.toMatchObject({
+        code: "internal",
+      });
+    });
+
+    it("sends no abort signal when timeoutMs is not set", async () => {
+      const fetchMock = mockFetchJson({ ok: true, data: [] });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      const rpc = createRpc(WEB_APP_URL, () => TOKEN);
+
+      await rpc.call({ op: "select", table: "x" });
+
+      const [, init] = fetchMock.mock.calls[0]!;
+      expect(init).not.toHaveProperty("signal");
+    });
+  });
+
   describe("system table guard", () => {
     it("rejects select against _meta without calling fetch", async () => {
       const fetchMock = vi.fn();
