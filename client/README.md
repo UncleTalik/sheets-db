@@ -96,6 +96,7 @@ interface TableQuery<T> {
   select(): Promise<T[]>;
   selectOne(): Promise<T | null>;
   insert(row: Partial<T>): Promise<T>;              // server applies defaults
+  insertMany(rows: Partial<T>[]): Promise<T[]>;     // 1 to 2,000 rows, all or nothing
   update(id: string, patch: Partial<T>): Promise<T>;
   delete(id: string): Promise<{ id: string }>;
 }
@@ -152,6 +153,75 @@ await db.table("expenses").where({ amount: { gt: 5, lt: 10 } }).select();
 The backend reads the entire sheet and filters in JavaScript — performance
 is bounded by row count, not by selectivity. Keep tables small or filter
 further in memory.
+
+### `insertMany`
+
+```ts
+const created = await db.table<Expense>("expenses").insertMany([
+  { amount: 12.5, category: "groceries" },
+  { amount: 40, category: "gas" },
+]);
+```
+
+Inserts 1 to 2,000 rows in one write and returns them with defaults applied.
+If any row is invalid, nothing is written, and the error's `details` name the
+row and column (`rows[3]: missing required field: amount`). Inline `shareWith`
+is not supported.
+
+Needs backend `1.5.0` or later. Older backends return `bad_op`.
+
+## Server usage (service account)
+
+`createServerClient` is for Node (18 or later) and other server runtimes. It
+needs no `window` and no Google script tag. You supply the ID token, usually
+from a Google service account:
+
+```ts
+import { createServerClient } from "@UncleTalik/sheetsdb-client";
+import { JWT } from "google-auth-library"; // your dependency, not this package's
+
+const serviceAccount = new JWT({
+  email: process.env.GOOGLE_SA_EMAIL,
+  key: process.env.GOOGLE_SA_PRIVATE_KEY,
+});
+
+const db = createServerClient({
+  webAppUrl: process.env.SHEETSDB_URL!,
+  getIdToken: () => serviceAccount.fetchIdToken(process.env.GOOGLE_CLIENT_ID!),
+});
+
+const companies = await db.table("companies").select();
+```
+
+Setup:
+
+1. Create a service account and a key for it in Google Cloud. Keep the key in
+   your server's secret store. Never commit it or ship it to a browser.
+2. Request the token for the same OAuth Client ID that the backend has in
+   `OAUTH_CLIENT_ID`. Any other audience is rejected with `unauthorized`.
+3. Add the service account's email to the `_allowlist` sheet.
+
+```ts
+createServerClient({
+  webAppUrl: string;                  // your Apps Script /exec URL
+  getIdToken: () => Promise<string>;  // called before every request
+  timeoutMs?: number;                 // default 25000
+  fetch?: typeof fetch;               // default: the global fetch
+}): ServerSheetsDB                    // table, schema and provision
+```
+
+- **Tokens:** `getIdToken` runs before every request, and the example above
+  fetches a new token each time. Cache the token until shortly before it
+  expires (about an hour). An empty token throws `unauthorized` without calling
+  the backend. If `getIdToken` rejects, you get its own error.
+- **Timeouts:** a request that takes longer than `timeoutMs` throws a
+  `SheetsDBError` with code `timeout`. The time spent in `getIdToken` doesn't
+  count. A custom `fetch` must honour `init.signal`.
+- **Retries:** the client never retries. Retrying a `select` is safe. After a
+  timed-out write, check first: the backend may have finished it, and repeating
+  an `insert` or `insertMany` can duplicate rows.
+- **`provision`** only works if the service account's email is the backend's
+  `OWNER_EMAIL`.
 
 ## `provision` — declarative schema setup
 
@@ -254,6 +324,7 @@ Error codes:
 | `bad_op`         | Unknown `op` value. |
 | `busy`           | Could not acquire the script lock within 10s. |
 | `misconfigured`  | Backend is missing a sheet or script property. Tell the admin. |
+| `timeout`        | The backend took longer than `timeoutMs` (server client only). A write may still have been applied. |
 | `internal`       | Something else blew up. Check the Apps Script execution log. |
 
 ## Token lifetime
@@ -267,6 +338,17 @@ after a page reload. This is intentional: it keeps the attack surface small.
 This package has no runtime dependencies. It uses the built-in `fetch` API and
 loads Google Identity Services from `https://accounts.google.com/gsi/client` at
 runtime (via the script tag you include in your HTML).
+
+## Migration: upgrading from 0.6.x
+
+`0.7.0` adds `createServerClient`, `insertMany` and the `timeout` error code.
+`createClient` is unchanged, so existing apps need no code changes. If you
+implement `TableQuery` yourself, for example in a typed test mock, add
+`insertMany` to it.
+
+`insertMany` needs backend `1.5.0`; everything else works with older backends.
+See
+[docs/setup.md → Upgrading the backend](https://github.com/UncleTalik/sheets-db/blob/main/docs/setup.md#upgrading-the-backend-140--150).
 
 ## Migration: upgrading from 0.3.x
 
