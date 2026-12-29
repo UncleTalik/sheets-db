@@ -194,8 +194,7 @@ Version 1.5.1 stores client strings as text. Before, a string starting with
 in front of any string that starts with `=`, `+`, `-`, `@` or `'`, with or
 without spaces before it. Sheets treats the apostrophe as "this is text", and
 `select` returns the string without it. One side effect: in a `string` column,
-values like `-5` or `+31612345678` now stay strings instead of becoming
-numbers.
+a value like `-5` now stays a string instead of becoming a number.
 
 To roll out:
 
@@ -220,8 +219,8 @@ turn on **View → Show → Formulas** and clear any you didn't add yourself.
 **Rolling back can turn stored text into formulas.** Version 1.5.0 rewrites
 the whole row without the apostrophe on every `update`, `share` and `unshare`,
 so a stored `=…` string becomes live even if another field was changed. Before
-rolling back, find and clear cells whose text starts with `=`, `+`, `-` or
-`'=`. Then go to **Deploy → Manage deployments → ✎**, select the previous
+rolling back, find and clear cells whose text starts with `=` or `'=`. Then go
+to **Deploy → Manage deployments → ✎**, select the previous
 version and deploy.
 
 ### "Who has access" — the Anyone vs. Anyone-with-Google trap
