@@ -184,6 +184,35 @@ To roll out:
 Existing clients keep working. To roll back, go to **Deploy → Manage
 deployments → ✎**, select the previous version and deploy.
 
+### Upgrading the backend (1.5.0 → 1.5.1)
+
+Version 1.5.1 stores client strings as text. Before, a string starting with
+`=` became a live formula, which could read other tabs (including
+`_allowlist`) or send cell contents to an outside address.
+
+`insert`, `insertMany`, `update`, `share` and `unshare` now add an apostrophe
+in front of any string that starts with `=`, `+`, `-`, `@` or `'`, with or
+without spaces before it. Sheets treats the apostrophe as "this is text", and
+`select` returns the string without it. One side effect: in a `string` column,
+values like `-5` or `+31612345678` now stay strings instead of becoming
+numbers.
+
+To roll out:
+
+1. In the Apps Script editor, replace the contents of `Main.gs`, `Table.gs`
+   and `Test.gs` with the latest from [`apps-script/`](../apps-script). No
+   manifest, scope or `_meta` change.
+2. Run `runTextStorageTest` from the editor. It should log `0 failed`. **If
+   anything fails, don't deploy.**
+3. **Deploy → Manage deployments → ✎ → Version: New version → Deploy.**
+   Editing keeps the `/exec` URL stable.
+4. Hit `GET /exec` in a browser — the health-check JSON should now
+   report `"version": "1.5.1"`.
+
+Existing clients keep working. Formulas that a client stored before the
+upgrade are not converted. To roll back, go to **Deploy → Manage deployments →
+✎**, select the previous version and deploy.
+
 ### "Who has access" — the Anyone vs. Anyone-with-Google trap
 
 This is the most common setup failure. The dropdown has three values and
