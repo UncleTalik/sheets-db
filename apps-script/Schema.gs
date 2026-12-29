@@ -110,10 +110,14 @@ function validateRow(table, row, { existingId = null, user = null, isInsert = fa
       if (taken) {
         throw appError("validation", "duplicate value for unique field: " + col.column);
       }
-      if (uniqueSets) uniqueSets.get(col.column).add(String(v));
     }
 
     clean[col.column] = v === undefined ? "" : v;
+  }
+  if (uniqueSets) {
+    uniqueSets.forEach((values, column) => {
+      if (clean[column] !== null) values.add(String(clean[column]));
+    });
   }
   return clean;
 }

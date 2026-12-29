@@ -281,9 +281,6 @@ function appendRows_(sheet, header, objs) {
   if (missingRowCount > 0) sheet.insertRowsAfter(sheet.getMaxRows(), missingRowCount);
   sheet.getRange(lastRow + 1, 1, objs.length, header.length)
     .setValues(objs.map(obj => header.map(col => toCell(obj[col]))));
-  // Writes are buffered: without a flush before the lock is released, the next
-  // request could read the old last row and overwrite these rows.
-  SpreadsheetApp.flush();
 }
 
 function update(table, id, patch, user, opts) {

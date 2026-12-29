@@ -47,17 +47,28 @@ function verifyAuth(idToken) {
 }
 
 function getTokenClaims_(idToken) {
-  const cache = CacheService.getScriptCache();
   const key = tokenCacheKey_(idToken);
-  const cached = cache.get(key);
+  const cached = ignoreCacheErrors_(() => CacheService.getScriptCache().get(key));
   if (cached) return JSON.parse(cached);
 
   console.log("token cache miss: calling tokeninfo");
   const { aud, iss, exp, email, email_verified, name } = fetchTokenInfo_(idToken);
   const claims = { aud, iss, exp, email, email_verified, name };
   const ttlSec = tokenCacheTtlSec_(claims, Math.floor(Date.now() / 1000));
-  if (ttlSec > 0) cache.put(key, JSON.stringify(claims), ttlSec);
+  if (ttlSec > 0) {
+    ignoreCacheErrors_(() => CacheService.getScriptCache().put(key, JSON.stringify(claims), ttlSec));
+  }
   return claims;
+}
+
+// The cache only saves time, so an outage must not lock users out.
+function ignoreCacheErrors_(fn) {
+  try {
+    return fn();
+  } catch (err) {
+    console.warn("token cache unavailable");
+    return null;
+  }
 }
 
 function fetchTokenInfo_(idToken) {

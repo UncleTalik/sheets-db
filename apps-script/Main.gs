@@ -152,5 +152,11 @@ function rejectSystemTable(name) {
 function withLock(fn) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) throw appError("busy", "could not acquire lock");
-  try { return fn(); } finally { lock.releaseLock(); }
+  try {
+    return fn();
+  } finally {
+    // Writes are buffered: unless they are flushed before the lock is released,
+    // the next request can read an old last row and overwrite new rows.
+    try { SpreadsheetApp.flush(); } finally { lock.releaseLock(); }
+  }
 }
