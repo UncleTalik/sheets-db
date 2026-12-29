@@ -216,7 +216,9 @@ createServerClient({
   the backend. If `getIdToken` rejects, you get its own error.
 - **Timeouts:** a request that takes longer than `timeoutMs` throws a
   `SheetsDBError` with code `timeout`. The time spent in `getIdToken` doesn't
-  count. A custom `fetch` must honour `init.signal`.
+  count. `timeoutMs` must be a positive whole number; anything else throws
+  `misconfigured` when you create the client. A custom `fetch` must honour
+  `init.signal`.
 - **Retries:** the client never retries. Retrying a `select` is safe. After a
   timed-out write, check first: the backend may have finished it, and repeating
   an `insert` or `insertMany` can duplicate rows.

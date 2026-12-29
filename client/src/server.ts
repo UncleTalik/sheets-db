@@ -12,6 +12,17 @@ import {
 } from "./types.js";
 
 const DEFAULT_TIMEOUT_MS = 25_000;
+// Node timers fire almost immediately when given a longer delay than this.
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
+function assertValidTimeout(timeoutMs: number): void {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
+    throw new SheetsDBError(
+      "misconfigured",
+      `timeoutMs must be a whole number from 1 to ${MAX_TIMEOUT_MS}, got ${timeoutMs}`,
+    );
+  }
+}
 
 export function createServerClient({
   webAppUrl,
@@ -19,6 +30,8 @@ export function createServerClient({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   fetch,
 }: ServerClientConfig): ServerSheetsDB {
+  assertValidTimeout(timeoutMs);
+
   async function requireIdToken(): Promise<string> {
     const idToken = await getIdToken();
     if (!idToken) {

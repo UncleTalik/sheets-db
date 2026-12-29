@@ -33,6 +33,18 @@ export interface RpcTransportOptions {
   fetch?: typeof fetch;
 }
 
+function snapshotPayload(opts: RpcOptions): RpcOptions {
+  try {
+    return JSON.parse(JSON.stringify(opts)) as RpcOptions;
+  } catch (err) {
+    throw new SheetsDBError(
+      "internal",
+      "request could not be serialized to JSON",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
 export function createRpc(
   webAppUrl: string,
   getIdToken: () => string | null | Promise<string | null>,
@@ -55,6 +67,9 @@ export function createRpc(
 
   return {
     async call<T>(opts: RpcOptions): Promise<T> {
+      // Taken before the first await: a caller may reuse or clear its rows
+      // while the token is being fetched.
+      const payload = snapshotPayload(opts);
       const idToken = await getIdToken();
       if (!idToken) {
         throw new SheetsDBError(
@@ -76,7 +91,7 @@ export function createRpc(
         );
       }
 
-      const body: RpcRequest = { idToken, ...opts };
+      const body: RpcRequest = { idToken, ...payload };
       const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
       const sendRequest = injectedFetch ?? fetch;
 

@@ -157,7 +157,8 @@ export interface ServerClientConfig {
   /** Called before every request, so cache the token until it nears expiry.
    *  A rejection reaches the caller as is, not as a `SheetsDBError`. */
   getIdToken: () => Promise<string>;
-  /** Limits the backend request, not the `getIdToken` call. Default 25000. */
+  /** Limits the backend request, not the `getIdToken` call. Default 25000.
+   *  Must be a whole number from 1 to 2147483647; it can't be turned off. */
   timeoutMs?: number;
   /** Must honour `init.signal`, or `timeoutMs` has no effect. */
   fetch?: typeof fetch;
