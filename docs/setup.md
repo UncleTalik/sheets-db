@@ -209,9 +209,20 @@ To roll out:
 4. Hit `GET /exec` in a browser — the health-check JSON should now
    report `"version": "1.5.1"`.
 
-Existing clients keep working. Formulas that a client stored before the
-upgrade are not converted. To roll back, go to **Deploy → Manage deployments →
-✎**, select the previous version and deploy.
+Existing clients keep working.
+
+**Look for old formulas right after upgrading.** The upgrade doesn't remove
+formulas that a client stored earlier. The next `update`, `share` or `unshare`
+of such a row replaces the formula with its current result, so a leaked value
+stays in the cell but the formula that caused it is gone. In each data sheet,
+turn on **View → Show → Formulas** and clear any you didn't add yourself.
+
+**Rolling back can turn stored text into formulas.** Version 1.5.0 rewrites
+the whole row without the apostrophe on every `update`, `share` and `unshare`,
+so a stored `=…` string becomes live even if another field was changed. Before
+rolling back, find and clear cells whose text starts with `=`, `+`, `-` or
+`'=`. Then go to **Deploy → Manage deployments → ✎**, select the previous
+version and deploy.
 
 ### "Who has access" — the Anyone vs. Anyone-with-Google trap
 
