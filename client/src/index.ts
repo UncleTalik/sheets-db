@@ -11,6 +11,7 @@ import type {
   TableQuery,
 } from "./types.js";
 
+export { createServerClient } from "./server.js";
 export { SheetsDBError } from "./types.js";
 export type {
   ClientConfig,
@@ -27,6 +28,8 @@ export type {
   RpcRequest,
   RpcResponse,
   Schema,
+  ServerClientConfig,
+  ServerSheetsDB,
   ShareEntry,
   SheetsDB,
   TableQuery,

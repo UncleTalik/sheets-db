@@ -78,6 +78,14 @@ Don't forget the GIS script tag in `index.html`:
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 ```
 
+#### Calling SheetsDB from a server
+
+If Repo B also has a Node server, use `createServerClient` there instead of
+`createClient`. It takes a Google service-account ID token and needs neither a
+browser nor the GIS script tag. See
+[Server usage (service account)](../client/README.md#server-usage-service-account)
+in the client README.
+
 ### `.github/workflows/deploy.yml`
 
 Deploys to GitHub Pages on push to `main`:

@@ -38,6 +38,10 @@ export function createTableQuery<T = Row>(
       });
     },
 
+    async insertMany(rows: Partial<T>[]): Promise<T[]> {
+      return rpc.call<T[]>({ op: "insertMany", table, rows: rows as unknown as Row[] });
+    },
+
     async update(id: string, patch: Partial<T>, opts?: UpdateOptions): Promise<T> {
       return rpc.call<T>({
         op: "update",
