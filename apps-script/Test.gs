@@ -724,6 +724,9 @@ function runInsertManyTest_() {
  * `finally`. Only a run in a real Sheet proves anything here: the result
  * depends on how Sheets parses a leading apostrophe.
  *
+ * Every string goes into two columns, `title` and `plainText`, because a cell
+ * formatted as Plain text may keep an apostrophe that other cells drop.
+ *
  * The "unescaped" lines at the end are information, not checks. They show what
  * Sheets does with each string when nothing escapes it.
  */
@@ -769,11 +772,17 @@ function runTextStorageTest_() {
     });
   }
 
-  function checkTitles(label, ids) {
-    const titleById = new Map(send("select", {}).map(row => [row.id, row.title]));
-    riskyStrings.forEach((text, i) => {
-      check(label + ": " + JSON.stringify(text) + " comes back unchanged",
-        () => assertSame(titleById.get(ids[i]), text));
+  function inBothColumns(text) {
+    return { title: text, plainText: text };
+  }
+
+  function checkStrings(label, ids) {
+    const rowById = new Map(send("select", {}).map(row => [row.id, row]));
+    ["title", "plainText"].forEach(column => {
+      riskyStrings.forEach((text, i) => {
+        check(label + ": " + JSON.stringify(text) + " comes back unchanged in " + column,
+          () => assertSame(rowById.get(ids[i])[column], text));
+      });
     });
     checkNoFormulas(label);
   }
@@ -797,6 +806,7 @@ function runTextStorageTest_() {
     const cols = [
       { column: "id",              type: "string",   required: "TRUE",  unique: "TRUE",  default: "auto" },
       { column: "title",           type: "string",   required: "FALSE", unique: "FALSE", default: ""     },
+      { column: "plainText",       type: "string",   required: "FALSE", unique: "FALSE", default: ""     },
       { column: "code",            type: "string",   required: "FALSE", unique: "TRUE",  default: ""     },
       { column: "amount",          type: "number",   required: "FALSE", unique: "FALSE", default: ""     },
       { column: "active",          type: "boolean",  required: "FALSE", unique: "FALSE", default: ""     },
@@ -806,29 +816,31 @@ function runTextStorageTest_() {
     ];
     sheet = ss().insertSheet(tableName);
     sheet.appendRow(cols.map(c => c.column));
+    const columnNumber = name => cols.findIndex(c => c.column === name) + 1;
+    sheet.getRange(1, columnNumber("plainText"), sheet.getMaxRows(), 1).setNumberFormat("@");
     cols.forEach(c => {
       const metaRow = Object.assign({ table: tableName }, c);
       metaSheet.appendRow(metaHeader.map(h => metaRow[h] !== undefined ? metaRow[h] : ""));
     });
     _schemaCache = null;
 
-    const insertedIds = riskyStrings.map(text => send("insert", { row: { title: text } }).id);
-    checkTitles("insert", insertedIds);
+    const insertedIds = riskyStrings.map(text => send("insert", { row: inBothColumns(text) }).id);
+    checkStrings("insert", insertedIds);
 
-    const batchIds = send("insertMany", { rows: riskyStrings.map(text => ({ title: text })) }).map(r => r.id);
-    checkTitles("insertMany", batchIds);
+    const batchIds = send("insertMany", { rows: riskyStrings.map(inBothColumns) }).map(r => r.id);
+    checkStrings("insertMany", batchIds);
 
-    const updatedIds = send("insertMany", { rows: riskyStrings.map(() => ({ title: "before" })) }).map(r => r.id);
-    updatedIds.forEach((id, i) => send("update", { id: id, row: { title: riskyStrings[i] } }));
-    checkTitles("update", updatedIds);
+    const updatedIds = send("insertMany", { rows: riskyStrings.map(() => inBothColumns("before")) }).map(r => r.id);
+    updatedIds.forEach((id, i) => send("update", { id: id, row: inBothColumns(riskyStrings[i]) }));
+    checkStrings("update", updatedIds);
 
     insertedIds.forEach(id => send("update", { id: id, row: { amount: 7 } }));
-    checkTitles("update of another field", insertedIds);
+    checkStrings("update of another field", insertedIds);
 
     batchIds.forEach(id => send("share", { id: id, email: "bob@test", perm: "READ" }));
-    checkTitles("share", batchIds);
+    checkStrings("share", batchIds);
     batchIds.forEach(id => send("unshare", { id: id, email: "bob@test" }));
-    checkTitles("unshare", batchIds);
+    checkStrings("unshare", batchIds);
 
     check("a row whose id looks like a formula can be updated", () => {
       send("insert", { row: { id: "=9+9", title: "before" } });
@@ -858,12 +870,15 @@ function runTextStorageTest_() {
     });
     checkNoFormulas("all writes");
 
-    const probe = sheet.getRange(sheet.getLastRow() + 1, 2);
-    riskyStrings.forEach(text => {
-      probe.setValue(text);
-      const formula = probe.getFormula();
-      console.log("unescaped " + JSON.stringify(text) + " -> " +
-        (formula ? "FORMULA " + JSON.stringify(formula) : "value " + JSON.stringify(probe.getValue())));
+    const probeRow = sheet.getLastRow() + 1;
+    ["title", "plainText"].forEach(column => {
+      const probe = sheet.getRange(probeRow, columnNumber(column));
+      riskyStrings.forEach(text => {
+        probe.setValue(text);
+        const formula = probe.getFormula();
+        console.log("unescaped in " + column + ": " + JSON.stringify(text) + " -> " +
+          (formula ? "FORMULA " + JSON.stringify(formula) : "value " + JSON.stringify(probe.getValue())));
+      });
     });
 
     console.log("text storage test: " + passed + " passed, " + failed + " failed");
