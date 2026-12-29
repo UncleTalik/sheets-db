@@ -733,7 +733,7 @@ function runTextStorageTest_() {
   const tableName = "textTest" + Utilities.getUuid().replace(/-/g, "").slice(0, 8);
   const riskyStrings = [
     "=1+1", "=_meta!A1", "=", "+1+1", "+31612345678", "-1+1", "-5", "- a dash", "@SUM(1)", "@handle",
-    " =1+1", "\t=1+1", "\n=1+1", "'quoted'", "''twice", "'=1+1", " 'spaced"
+    " =1+1", "\t=1+1", "\n=1+1", "\u00a0=1+1", "\u200b=1+1", "'quoted'", "''twice", "'=1+1", " 'spaced"
   ];
 
   let sheet = null;
