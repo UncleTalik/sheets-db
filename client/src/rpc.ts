@@ -15,6 +15,7 @@ export interface RpcOptions {
   table?: string;
   where?: Where;
   row?: Row;
+  rows?: Row[];
   id?: string;
   spec?: ProvisionSpec;
   email?: string;
@@ -27,13 +28,34 @@ export interface RpcClient {
   call<T>(opts: RpcOptions): Promise<T>;
 }
 
+export interface RpcTransportOptions {
+  timeoutMs?: number;
+  fetch?: typeof fetch;
+}
+
 export function createRpc(
   webAppUrl: string,
-  getIdToken: () => string | null,
+  getIdToken: () => string | null | Promise<string | null>,
+  { timeoutMs, fetch: injectedFetch }: RpcTransportOptions = {},
 ): RpcClient {
+  function toRequestError(
+    err: unknown,
+    message: string,
+    signal: AbortSignal | undefined,
+  ): SheetsDBError {
+    if (signal?.aborted) {
+      return new SheetsDBError("timeout", `backend did not respond within ${timeoutMs} ms`);
+    }
+    return new SheetsDBError(
+      "internal",
+      message,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+
   return {
     async call<T>(opts: RpcOptions): Promise<T> {
-      const idToken = getIdToken();
+      const idToken = await getIdToken();
       if (!idToken) {
         throw new SheetsDBError(
           "unauthorized",
@@ -55,22 +77,21 @@ export function createRpc(
       }
 
       const body: RpcRequest = { idToken, ...opts };
+      const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
+      const sendRequest = injectedFetch ?? fetch;
 
       let res: Response;
       try {
-        res = await fetch(webAppUrl, {
+        res = await sendRequest(webAppUrl, {
           method: "POST",
           // Apps Script responds with a 302 to a googleusercontent.com URL.
           // "follow" is the default but set explicitly for clarity.
           redirect: "follow",
           body: JSON.stringify(body),
+          ...(signal ? { signal } : {}),
         });
       } catch (err) {
-        throw new SheetsDBError(
-          "internal",
-          "network error calling backend",
-          err instanceof Error ? err.message : String(err),
-        );
+        throw toRequestError(err, "network error calling backend", signal);
       }
 
       if (!res.ok) {
@@ -84,11 +105,7 @@ export function createRpc(
       try {
         json = (await res.json()) as RpcResponse<T>;
       } catch (err) {
-        throw new SheetsDBError(
-          "internal",
-          "backend returned non-JSON response",
-          err instanceof Error ? err.message : String(err),
-        );
+        throw toRequestError(err, "backend returned non-JSON response", signal);
       }
 
       if (!json.ok) {

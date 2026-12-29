@@ -43,6 +43,7 @@ export type ErrorCode =
   | "bad_op"
   | "busy"
   | "misconfigured"
+  | "timeout"
   | "internal";
 
 export class SheetsDBError extends Error {
@@ -65,6 +66,7 @@ export type Op =
   | "schema"
   | "select"
   | "insert"
+  | "insertMany"
   | "update"
   | "delete"
   | "provision"
@@ -131,6 +133,7 @@ export interface RpcRequest {
   table?: string;
   where?: Where;
   row?: Row;
+  rows?: Row[];
   id?: string;
   spec?: ProvisionSpec;
   // Sharing wire fields:
@@ -147,6 +150,17 @@ export type RpcResponse<T> =
 export interface ClientConfig {
   webAppUrl: string;
   googleClientId: string;
+}
+
+export interface ServerClientConfig {
+  webAppUrl: string;
+  /** Called before every request, so cache the token until it nears expiry.
+   *  A rejection reaches the caller as is, not as a `SheetsDBError`. */
+  getIdToken: () => Promise<string>;
+  /** Limits the backend request, not the `getIdToken` call. Default 25000. */
+  timeoutMs?: number;
+  /** Must honour `init.signal`, or `timeoutMs` has no effect. */
+  fetch?: typeof fetch;
 }
 
 export interface TableQuery<T = Row> {
@@ -180,6 +194,15 @@ export interface TableQuery<T = Row> {
    * saver over a follow-up `.share()` call.
    */
   insert(row: Partial<T>, opts?: InsertOptions): Promise<T>;
+  /**
+   * Insert 1 to 2,000 rows in one write. All or nothing: if any row is
+   * invalid, none are written. Inline sharing is not supported. Needs backend
+   * 1.5.0 or later; older backends return `bad_op`.
+   *
+   * After a `timeout` or `internal` error the rows may still have been
+   * written, so a blind retry can duplicate them.
+   */
+  insertMany(rows: Partial<T>[]): Promise<T[]>;
   /**
    * Update a row. Magic columns (names starting with `_`) cannot be modified
    * via the patch — values supplied for them are stripped. On a row-scoped
@@ -215,6 +238,8 @@ export interface SheetsDB {
   schema(): Promise<Schema>;
   provision(spec: ProvisionSpec): Promise<ProvisionResult>;
 }
+
+export type ServerSheetsDB = Pick<SheetsDB, "table" | "schema" | "provision">;
 
 declare global {
   interface Window {
