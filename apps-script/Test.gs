@@ -124,6 +124,16 @@ function runMatcherUnitTest_() {
   if (failed > 0) throw new Error("matcher unit test failures: " + failed);
 }
 
+// Matches on the table name because the app may add its own _meta rows while a
+// test runs. Deletes bottom-up so the remaining row numbers stay valid.
+function deleteMetaRows_(metaSheet, tableName) {
+  const [header, ...rows] = metaSheet.getDataRange().getValues();
+  const tableCol = header.map(h => String(h).trim()).indexOf("table");
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (String(rows[i][tableCol]).trim() === tableName) metaSheet.deleteRow(i + 2);
+  }
+}
+
 /**
  * End-to-end test of the `_userIdentifier` magic column. Provisions a
  * temporary sheet + matching `_meta` rows, exercises insert/select/update/
@@ -142,7 +152,6 @@ function runRowAccessControlTest_() {
   const tableName = "racTest" + Utilities.getUuid().replace(/-/g, "").slice(0, 8);
 
   let sheet = null;
-  let metaRowsAdded = 0;
   let passed = 0, failed = 0;
 
   function check(label, fn) {
@@ -191,7 +200,7 @@ function runRowAccessControlTest_() {
       { table: tableName, column: "title",           type: "string",   required: "TRUE", unique: "FALSE", default: ""     },
       { table: tableName, column: "_userIdentifier", type: "string",   required: "TRUE", unique: "FALSE", default: ""     }
     ];
-    cols.forEach(c => { metaSheet.appendRow(metaRow(c)); metaRowsAdded++; });
+    cols.forEach(c => metaSheet.appendRow(metaRow(c)));
 
     _schemaCache = null; // force re-read so the new table is visible
 
@@ -283,12 +292,7 @@ function runRowAccessControlTest_() {
     if (sheet) {
       try { ss().deleteSheet(sheet); } catch (e) { console.warn("cleanup sheet:", e && e.message); }
     }
-    if (metaRowsAdded > 0) {
-      try {
-        const lastRow = metaSheet.getLastRow();
-        metaSheet.deleteRows(lastRow - metaRowsAdded + 1, metaRowsAdded);
-      } catch (e) { console.warn("cleanup _meta rows:", e && e.message); }
-    }
+    try { deleteMetaRows_(metaSheet, tableName); } catch (e) { console.warn("cleanup _meta rows:", e && e.message); }
     _schemaCache = null;
   }
 }
@@ -308,7 +312,6 @@ function runRowSharingTest_() {
   const tableName = "sharingTest" + Utilities.getUuid().replace(/-/g, "").slice(0, 8);
 
   let sheet = null;
-  let metaRowsAdded = 0;
   let passed = 0, failed = 0;
 
   function check(label, fn) {
@@ -357,7 +360,7 @@ function runRowSharingTest_() {
       { table: tableName, column: "_userIdentifier", type: "string",   required: "TRUE",  unique: "FALSE", default: ""     },
       { table: tableName, column: "_sharedWith",     type: "string",   required: "FALSE", unique: "FALSE", default: ""     }
     ];
-    cols.forEach(c => { metaSheet.appendRow(metaRow(c)); metaRowsAdded++; });
+    cols.forEach(c => metaSheet.appendRow(metaRow(c)));
     _schemaCache = null;
 
     // 1. Insert with inline shareWith → bob has READ.
@@ -554,12 +557,7 @@ function runRowSharingTest_() {
     if (sheet) {
       try { ss().deleteSheet(sheet); } catch (e) { console.warn("cleanup sheet:", e && e.message); }
     }
-    if (metaRowsAdded > 0) {
-      try {
-        const lastRow = metaSheet.getLastRow();
-        metaSheet.deleteRows(lastRow - metaRowsAdded + 1, metaRowsAdded);
-      } catch (e) { console.warn("cleanup _meta rows:", e && e.message); }
-    }
+    try { deleteMetaRows_(metaSheet, tableName); } catch (e) { console.warn("cleanup _meta rows:", e && e.message); }
     _schemaCache = null;
   }
 }
@@ -581,7 +579,6 @@ function runInsertManyTest_() {
   const tableName = "manyTest" + Utilities.getUuid().replace(/-/g, "").slice(0, 8);
 
   let sheet = null;
-  let metaRowsAdded = 0;
   let passed = 0, failed = 0;
 
   function check(label, fn) {
@@ -631,10 +628,8 @@ function runInsertManyTest_() {
       { table: tableName, column: "_userIdentifier", type: "string",   required: "TRUE",  unique: "FALSE", default: ""     },
       { table: tableName, column: "_sharedWith",     type: "string",   required: "FALSE", unique: "FALSE", default: ""     }
     ];
-    cols.forEach(c => {
-      metaSheet.appendRow(metaHeader.map(h => c[h] !== undefined ? c[h] : ""));
-      metaRowsAdded++;
-    });
+    const toMetaRow = col => metaHeader.map(h => col[h] !== undefined ? col[h] : "");
+    cols.forEach(c => metaSheet.appendRow(toMetaRow(c)));
     _schemaCache = null;
 
     check("writes every row, in order, with defaults applied", () => {
@@ -705,17 +700,19 @@ function runInsertManyTest_() {
       () => insert(tableName, { email: "bulk5@x" }, user),
       "validation", "duplicate value for unique field: email");
 
+    check("a unique column listed twice in _meta does not clash with itself", () => {
+      metaSheet.appendRow(toMetaRow(cols.find(c => c.column === "email")));
+      _schemaCache = null;
+      assertEqual(insertRows([{ email: "twice@x" }]).length, 1);
+    });
+
     console.log("insertMany test: " + passed + " passed, " + failed + " failed");
     if (failed > 0) throw new Error("insertMany test failures: " + failed);
   } finally {
     if (sheet) {
       try { ss().deleteSheet(sheet); } catch (e) { console.warn("cleanup sheet:", e && e.message); }
     }
-    if (metaRowsAdded > 0) {
-      try {
-        metaSheet.deleteRows(metaSheet.getLastRow() - metaRowsAdded + 1, metaRowsAdded);
-      } catch (e) { console.warn("cleanup _meta rows:", e && e.message); }
-    }
+    try { deleteMetaRows_(metaSheet, tableName); } catch (e) { console.warn("cleanup _meta rows:", e && e.message); }
     _schemaCache = null;
   }
 }
